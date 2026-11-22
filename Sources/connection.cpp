@@ -19,7 +19,7 @@ Connection& Connection::createInstance() {
 }
 
 bool Connection::createConnection() {
-    db.setDatabaseName("smartweatherDSN");   // source de donnees ODBC
+    db.setDatabaseName("Source_Projet2A");   // source de donnees ODBC
     db.setUserName("meteo");
     db.setPassword("meteo5");
 

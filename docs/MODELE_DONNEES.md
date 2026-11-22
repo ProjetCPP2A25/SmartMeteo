@@ -1,15 +1,17 @@
-# Smart Weather — Gestion des Zones : modèles de données
+# Smart Weather — Modèles de données
 
-Module : **Stations & Zones — Zones** (Adem Nouioui). Base : Oracle 11g XE, utilisateur `meteo`.
-Script de création : [`SQL/zones_oracle.sql`](../SQL/zones_oracle.sql).
+Base : **Oracle 11g XE**, utilisateur `meteo`. Scripts de création : dossier [`SQL/`](../SQL/)
+(point d'entrée : [`install_all.sql`](../SQL/install_all.sql)).
 
 ## 1. Modèle Entité / Association (MCD)
 
 ```mermaid
 erDiagram
-    ZONE ||--o{ ZONE_HISTORIQUE : "possède (1,1) - (0,N)"
-    ZONE ||--o{ STATION : "regroupe (1,1) - (0,N)"
     ZONE ||--o{ INTERVENTION : "accueille (1,1) - (0,N)"
+    INTERVENTION |o--o{ AGENT : "mobilise (0,1) - (0,N)"
+    INTERVENTION ||--o{ INTERVENTION_EQUIPEMENT : "mobilise"
+    EQUIPEMENT ||--o{ INTERVENTION_EQUIPEMENT : "est engagé dans"
+    FOURNISSEUR ||--o{ EQUIPEMENT : "fournit (1,1) - (1,N)"
 
     ZONE {
         int    id_zone PK
@@ -19,66 +21,113 @@ erDiagram
         number latitude
         number longitude
         string statut
+        int    nb_stations
     }
-    ZONE_HISTORIQUE {
-        int    id_hist PK
-        date   date_changement
-        string champ
-        string ancienne_valeur
-        string nouvelle_valeur
+    EQUIPEMENT {
+        int    id_equipement PK
+        string nom
+        string code UK
+        string categorie
+        string statut
+        string localisation
+        date   derniere_maint
+        int    id_fournisseur FK
     }
-    STATION {
-        int id_station PK
+    AGENT {
+        int    id_agent PK
+        string nom
+        string prenom
+        string role
+        string statut
+        int    id_intervention FK
+        string quart_travail
     }
     INTERVENTION {
-        int id_intervention PK
+        int    id_intervention PK
+        string type
+        string priorite
+        string statut
+        date   date_debut
+        date   date_fin
+        int    id_zone FK
+    }
+    FOURNISSEUR {
+        int    id_fournisseur PK
+        string nom
+        string contact
+        string telephone
+        string email
+        string adresse
     }
 ```
 
-`STATION` (Tasnim) et `INTERVENTION` (Bader) sont gérées par les autres membres : seule leur clé étrangère vers `ZONE` est
-décrite ici. Cardinalités : une zone possède 0 à N stations / interventions / lignes d'historique ; chacune appartient à
-exactement une zone.
+La base contient **6 tables** : les 5 entités du modèle physique (ZONE, EQUIPEMENT, FOURNISSEUR, AGENT, INTERVENTION)
+et la table d'association `INTERVENTION_EQUIPEMENT` (association *Utilise* 1..N / 0..N). La table `STATION` n'existe pas encore : elle référencera `ZONE(id_zone)`
+(la couverture réseau vaut 0 % en attendant).
 
 ## 2. Modèle relationnel (MLD)
 
 ```
-ZONE            (#id_zone, nom, code, vulnerabilite, latitude, longitude, statut)
-ZONE_HISTORIQUE (#id_hist, id_zone*, date_changement, champ, ancienne_valeur, nouvelle_valeur)
-STATION         (#id_station, ..., id_zone*)        -- géré par Tasnim
-INTERVENTION    (#id_intervention, ..., id_zone*)   -- géré par Bader
+ZONE                    (#id_zone, nom, code, vulnerabilite, latitude, longitude, statut, nb_stations)
+EQUIPEMENT              (#id_equipement, nom, code, categorie, statut, localisation, derniere_maint, description,
+                         id_fournisseur*)
+AGENT                   (#id_agent, nom, prenom, role, statut, id_intervention*, quart_travail, email, telephone)
+INTERVENTION            (#id_intervention, type, priorite, statut, date_debut, date_fin, description,
+                         responsable, compte_rendu, id_zone*)
+INTERVENTION_EQUIPEMENT (#id_intervention*, #id_equipement*)
+FOURNISSEUR             (#id_fournisseur, nom, contact, telephone, email, adresse)
 ```
 
-`#` clé primaire · `*` clé étrangère vers `ZONE(id_zone)`.
-Contraintes : `code` unique · `0 ≤ vulnerabilite ≤ 100` · `-90 ≤ latitude ≤ 90` · `-180 ≤ longitude ≤ 180` ·
-`statut ∈ {Active, Inactive}` · suppression d'une zone → son historique est supprimé (`ON DELETE CASCADE`) ;
-suppression refusée si des stations / interventions la référencent.
+`#` clé primaire · `*` clé étrangère.
 
-## 3. Modèle physique (MPD, Oracle 11g)
+### Comportement des clés étrangères
+| Clé étrangère | Suppression du parent |
+|---|---|
+| `EQUIPEMENT.id_fournisseur` → FOURNISSEUR | **refusée** (ORA-02292 : un fournisseur qui fournit encore des équipements ne se supprime pas) |
+| `INTERVENTION.id_zone` → ZONE | **refusée** (ORA-02292, l'application propose de désactiver la zone) |
+| `INTERVENTION_EQUIPEMENT.id_equipement` → EQUIPEMENT | **refusée** (on garde la traçabilité des interventions passées) |
+| `INTERVENTION_EQUIPEMENT.id_intervention` → INTERVENTION | **cascade** : l'équipement est libéré |
+| `AGENT.id_intervention` → INTERVENTION | **mise à NULL** (agent « sans intervention ») |
 
-| Table | Colonne | Type | Contraintes |
-|---|---|---|---|
-| **ZONE** | ID_ZONE | NUMBER(10) | PK (`PK_ZONE`), alimentée par `SEQ_ZONE` |
-| | NOM | VARCHAR2(100) | NOT NULL |
-| | CODE | VARCHAR2(20) | NOT NULL, UNIQUE (`UQ_ZONE_CODE`) |
-| | VULNERABILITE | NUMBER(4,1) | NOT NULL, défaut 0, CHECK 0..100 |
-| | LATITUDE | NUMBER(9,6) | NOT NULL, défaut 36.8065, CHECK -90..90 |
-| | LONGITUDE | NUMBER(9,6) | NOT NULL, défaut 10.1815, CHECK -180..180 |
-| | STATUT | VARCHAR2(10) | NOT NULL, défaut 'Active', CHECK IN ('Active','Inactive') |
-| **ZONE_HISTORIQUE** | ID_HIST | NUMBER(10) | PK, alimentée par `SEQ_ZONE_HISTORIQUE` |
-| | ID_ZONE | NUMBER(10) | NOT NULL, FK → ZONE(ID_ZONE) ON DELETE CASCADE |
-| | DATE_CHANGEMENT | DATE | NOT NULL, défaut SYSDATE |
-| | CHAMP | VARCHAR2(50) | NOT NULL |
-| | ANCIENNE_VALEUR / NOUVELLE_VALEUR | VARCHAR2(200) | — |
+Toutes les clés étrangères sont indexées (Oracle ne le fait pas automatiquement) par un index dédié
+(`IDX_AGENT_INTERV`, `IDX_INTERV_ZONE`, `IDX_IE_EQUIPEMENT`).
 
-Oracle 11g n'a pas de colonnes `IDENTITY` : l'auto-incrémentation = séquence + trigger `BEFORE INSERT`
-(`TRG_ZONE_ID`, `TRG_ZONE_HISTORIQUE_ID`).
+## 3. Modèle physique (MPD) — contraintes principales
+
+| Table | Contraintes |
+|---|---|
+| **ZONE** | `vulnerabilite` 0..100 (défaut 0) · `latitude` -90..90 · `longitude` -180..180 · `statut` ∈ {Active, Inactive} · `code` unique (contrainte `UQ_ZONE_CODE`) |
+| **EQUIPEMENT** | `categorie` ∈ {Capteurs, Véhicules, Matériel de terrain, Équipements de sécurité} · `statut` ∈ {Disponible, En maintenance, Hors service} · `localisation` obligatoire · `id_fournisseur` obligatoire (FK) · `code` facultatif mais unique (insensible à la casse, `UQ_EQUIPEMENT_CODE`) |
+| **AGENT** | `role` ∈ {Technicien Météo, Météorologue, Superviseur, Agent de terrain} · `statut` ∈ {En service, Disponible, En congé, Formation} · `quart_travail` ∈ {Matin (06h-14h), Après-midi (14h-22h), Nuit (22h-06h)} |
+| **INTERVENTION** | `type` ∈ {Inondation, Chaleur, Vent fort, Maintenance station, Inspection, Autre} · `priorite` ∈ {Faible, Moyenne, Haute, Critique} · `statut` ∈ {Planifiée, En cours, Terminée, Annulée} · `date_fin ≥ date_debut` · une intervention *Terminée* exige un `compte_rendu` d'au moins 20 caractères · `id_zone` obligatoire |
+| **FOURNISSEUR** | `nom` obligatoire (commence par une lettre) · `email` contient @ · `telephone` 8 à 15 chiffres |
+
+Ces listes de valeurs sont celles du code C++ (`equipment.h`, `fournisseur.h`, `intervention.h`, `emploipage.*`) :
+en ajouter une dans le code impose de modifier la contrainte `CHECK` correspondante (sinon Oracle répond ORA-02290).
+
+Oracle 11g n'a pas de colonnes `IDENTITY` : l'auto-incrémentation = séquence (`SEQ_<TABLE>`) + trigger
+`BEFORE INSERT` (`TRG_*_ID`). L'application lit elle-même `SEQ_<TABLE>.NEXTVAL` pour connaître l'identifiant de la ligne
+insérée ; le trigger sert aux insertions manuelles dans SQL Developer.
 
 ## 4. Correspondance avec le code (architecture modèle-vue)
 
 | Couche | Fichiers | Rôle |
 |---|---|---|
-| Modèle | `Headers/zone.h`, `Sources/zone.cpp` | Entité `Zone` : `ajouter()`, `modifier()`, `supprimer(id)`, `afficher()` — requêtes préparées (`prepare` + `bindValue`) |
+| Modèle | `Headers/zone.h`, `equipment.h`, `fournisseur.h` + `Sources/zone.cpp`, `equipment.cpp`, `fournisseur.cpp` | Entité : `ajouter()`, `modifier()`, `supprimer(id)`, `afficher()` — requêtes préparées (`prepare` + `bindValue`) |
 | Modèle | `Headers/connection.h`, `Sources/connection.cpp` | Connexion Oracle unique (Singleton) |
-| Métier | `Sources/zoneservice.cpp` | Les 5 métiers avancés + validations (sans accès BD) |
-| Intermédiaire | `Sources/zonerepository.cpp` | Appelle `Zone`, garde la liste en mémoire, émet `changed()` pour rafraîchir l'affichage |
-| Vue | `zonespage.*`, `zonedialog.*`, `zonedetailsdialog.*`, `coveragepage.*`, `mapwidget.*` | Interface : aucune requête SQL |
+| Métier | dans la même classe d'entité (`Zone`, `Equipment`, `Fournisseur`, `Intervention`) | Règles métier + validations + liste en mémoire (une seule classe par entité) |
+| Vue | classes d'écran, dans le même fichier que l'entité (`zone.*`, `equipment.*`, `fournisseur.*`, `intervention.*`) ; `emploipage.*` | Interface : aucune requête SQL |
+
+## Métier Personnel : affectation intelligente et charge horaire
+
+Onglet « Affectation intelligente » de la page Personnel (`Sources/emploipage.cpp`, lit Oracle) :
+
+- **Affectation** : choisir une intervention Planifiée / En cours, « Analyser » liste les agents
+  *Disponible* sans intervention (ou dont l'intervention est Terminée/Annulée), classés par adéquation
+  du rôle (Superviseur → Inspection/Autre, Agent de terrain → le reste). « Affecter » fait, dans une
+  transaction, `UPDATE AGENT SET ID_INTERVENTION = ...` après verrouillage (`FOR UPDATE`).
+  Règle du modèle : un agent a **au plus une** intervention (0..1).
+- **Statistiques — charge horaire** : heures par agent sur la semaine / le mois (via
+  `AGENT.ID_INTERVENTION`), export PDF, envoi par e-mail (SMTP, `Headers/mailconfig.h`).
+- `mailconfig.h` ne contient que des valeurs factices : ne jamais commiter un vrai mot de passe.
+- Nécessite le module Qt `network` (déjà dans le `.pro`).

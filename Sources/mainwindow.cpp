@@ -2,12 +2,11 @@
 #include "ui_mainwindow.h"
 #include "accueilpage.h"
 #include "emploipage.h"
-#include "equipmentpage.h"
-#include "equipmentrepository.h"
-#include "interventionwidget.h"
+#include "equipment.h"
+#include "intervention.h"
 #include "uihelpers.h"
-#include "zonerepository.h"
-#include "zonesmodule.h"
+#include "zone.h"
+#include "fournisseur.h"
 
 #include <QButtonGroup>
 #include <QDateTime>
@@ -24,16 +23,18 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     ui->logoLabel->setPixmap(QPixmap(":/logo.png").scaled(120, 120, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     ui->logoLabel->setAlignment(Qt::AlignCenter);
 
-    m_zoneRepo = new ZoneRepository(this);
+    Zone::reload();   // charge les zones depuis Oracle
 
-    m_equipmentRepo = new EquipmentRepository(this);
+    Equipment::reload();   // charge la liste depuis Oracle
+    Fournisseur::reload();   // charge les fournisseurs depuis Oracle
 
     // 1. Initialize Modules
     m_accueilPage = new AccueilPage(this);
     m_emploiPage = new EmploiPage(this);
-    m_zonesModule = new ZonesModule(m_zoneRepo, this);
+    m_zonesModule = new ZonesModule(this);
     m_interventionWidget = new InterventionWidget(this);
-    m_equipmentPage = new EquipmentPage(m_equipmentRepo, this);
+    m_equipmentPage = new EquipmentPage(this);
+    m_smartSupply = new SmartSupply(this);
 
     // 2. Add to StackedWidget (mapped to .ui file)
     ui->m_stack->addWidget(m_accueilPage);          // Index 0
@@ -41,6 +42,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     ui->m_stack->addWidget(m_zonesModule);          // Index 2
     ui->m_stack->addWidget(m_interventionWidget);   // Index 3
     ui->m_stack->addWidget(m_equipmentPage);        // Index 4
+    ui->m_stack->addWidget(m_smartSupply);           // Index 5
 
     ui->m_stack->setCurrentIndex(0);
 
@@ -52,6 +54,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     m_navGroup->addButton(ui->btn_zones, 2);
     m_navGroup->addButton(ui->btn_interventions, 3);
     m_navGroup->addButton(ui->btn_equipements, 4);
+    m_navGroup->addButton(ui->btn_fournisseurs, 5);
 
     ui->btn_accueil->setChecked(true);
 

@@ -1,4 +1,4 @@
-QT       += core gui widgets charts sql
+QT       += core gui widgets charts sql network
 
 TARGET   = SmartWeather
 TEMPLATE = app
@@ -10,70 +10,35 @@ INCLUDEPATH += Headers
 
 # Source files
 SOURCES += \
-    Sources/connection.cpp \
-    Sources/main.cpp \
-    Sources/zone.cpp \
-    Sources/mainwindow.cpp \
     Sources/accueilpage.cpp \
-    Sources/zonespage.cpp \
-    Sources/zonesmodule.cpp \
-    Sources/zoneservice.cpp \
-    Sources/zonerepository.cpp \
-    Sources/zonedialog.cpp \
-    Sources/zonedetailsdialog.cpp \
-    Sources/interventionswindow.cpp \
-    Sources/interventionservice.cpp \
-    Sources/interventionwidget.cpp \
-    Sources/interventiondialog.cpp \
+    Sources/connection.cpp \
     Sources/emploipage.cpp \
-    Sources/equipmentpage.cpp \
-    Sources/equipmentdialog.cpp \
-    Sources/equipmentservice.cpp \
     Sources/equipment.cpp \
-    Sources/equipmentrepository.cpp \
-    Sources/database.cpp \
-    Sources/chartwidget.cpp \
-    Sources/barchartwidget.cpp \
-    Sources/mapwidget.cpp \
-    Sources/coveragepage.cpp \
-    Sources/intervention.cpp
+    Sources/fournisseur.cpp \
+    Sources/intervention.cpp \
+    Sources/main.cpp \
+    Sources/mainwindow.cpp \
+    Sources/zone.cpp \
 
 # Header files
 HEADERS += \
-    Headers/connection.h \
-    Headers/mainwindow.h \
     Headers/accueilpage.h \
-    Headers/zonespage.h \
-    Headers/zonesmodule.h \
-    Headers/zoneservice.h \
-    Headers/zonerepository.h \
-    Headers/zonedialog.h \
-    Headers/zonedetailsdialog.h \
-    Headers/interventionswindow.h \
-    Headers/interventionservice.h \
-    Headers/interventionwidget.h \
-    Headers/interventiondialog.h \
+    Headers/connection.h \
     Headers/emploipage.h \
-    Headers/equipmentpage.h \
-    Headers/equipmentdialog.h \
-    Headers/equipmentservice.h \
-    Headers/equipmentrepository.h \
-    Headers/database.h \
-    Headers/chartwidget.h \
-    Headers/barchartwidget.h \
-    Headers/mapwidget.h \
-    Headers/coveragepage.h \
-    Headers/intervention.h \
+    Headers/mailconfig.h \
     Headers/equipment.h \
+    Headers/fournisseur.h \
+    Headers/intervention.h \
+    Headers/inputfilters.h \
+    Headers/mainwindow.h \
     Headers/theme.h \
     Headers/uihelpers.h \
-    Headers/zone.h
+    Headers/zone.h \
 
 # UI files
 FORMS += \
-    Forms/mainwindow.ui \
-    Forms/interventionswindow.ui \
-    Forms/interventiondialog.ui
+    Forms/interventiondialog.ui \
+    Forms/mainwindow.ui
 
 # Resources
 RESOURCES += resources/resources.qrc
