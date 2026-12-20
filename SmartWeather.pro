@@ -10,6 +10,7 @@ INCLUDEPATH += Headers
 
 # Source files
 SOURCES += \
+    Sources/fournisseur.cpp \
     Sources/connection.cpp \
     Sources/main.cpp \
     Sources/zone.cpp \
@@ -40,6 +41,7 @@ SOURCES += \
 
 # Header files
 HEADERS += \
+    Headers/fournisseur.h \
     Headers/connection.h \
     Headers/mainwindow.h \
     Headers/accueilpage.h \
