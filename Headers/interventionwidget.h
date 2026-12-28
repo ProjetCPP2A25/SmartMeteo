@@ -1,9 +1,9 @@
 #pragma once
 #include "interventionservice.h"
-#include <QSet>
+
 #include <QWidget>
 
-class BarChartWidget;
+class QButtonGroup;
 class QCheckBox;
 class QComboBox;
 class QDateEdit;
@@ -11,9 +11,11 @@ class QLabel;
 class QLineEdit;
 class QStandardItemModel;
 class QTableView;
+class StatsChartWidget;
+class ArduinoDialog;
 
-// Espace « Gestion des interventions » (Bader Eddine) :
-// titre, indicateurs, filtres, tableau, actions, messages, historique + onglet statistiques.
+// Page « Gestion des interventions » : indicateurs, onglets Liste / Statistiques,
+// métiers (Estimer la durée, Détecter les conflits) affichés en haut, à côté des onglets.
 class InterventionWidget : public QWidget {
     Q_OBJECT
 public:
@@ -28,22 +30,24 @@ private slots:
     void onDelete();
     void onCancel();
     void onClose();
-    void onRecalcPriority();
-    void onPrerequisites();
     void onEstimate();
-    void onLate();
-    void onHistory();
+    void onConflicts();
     void exportCsv();
     void exportPdf();
+    void onArduino();
     void refreshStats();
 
 private:
     void buildUi();
     InterventionFilter currentFilter() const;
     int selectedId();
-    void populateTable(const QSet<int> &lateIds);
-    void updateKpis(const QVector<Intervention> &late);
+    void populateTable(const QVector<Intervention> &rows);
     void notify(const QString &text);
+    void syncZoneFilter();          // recharge la liste des zones (une zone a pu être ajoutée ailleurs)
+    bool selectRow(int id);         // sélectionne + fait défiler jusqu'à la ligne (après Ajouter / Modifier)
+
+    // indicateurs du haut
+    QLabel *m_kTotal = nullptr, *m_kEnCours = nullptr, *m_kRetard = nullptr, *m_kCritiques = nullptr;
 
     // liste
     QLineEdit *m_search = nullptr;
@@ -53,14 +57,15 @@ private:
     QTableView *m_table = nullptr;
     QStandardItemModel *m_model = nullptr;
     QLabel *m_msg = nullptr;
-    QLabel *m_kTotal = nullptr, *m_kEnCours = nullptr, *m_kRetard = nullptr, *m_kCritiques = nullptr;
 
     // statistiques
-    QComboBox *m_sDim = nullptr;
+    QButtonGroup *m_dimGroup = nullptr;
     QCheckBox *m_sPeriode = nullptr;
     QDateEdit *m_sDu = nullptr, *m_sAu = nullptr;
-    BarChartWidget *m_chart = nullptr;
-    QLabel *m_sTotal = nullptr;
+    StatsChartWidget *m_chart = nullptr;
+    QLabel *m_cTotal = nullptr, *m_cRate = nullptr, *m_cLate = nullptr, *m_cDuree = nullptr;
+
+    ArduinoDialog *m_arduino = nullptr;   // fenêtre « Capteur Arduino » (scénario Input : Arduino → Qt → base)
 
     QVector<Intervention> m_shown;   // lignes affichées = lignes exportées
 };
