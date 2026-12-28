@@ -1,8 +1,10 @@
 #include "interventionwidget.h"
-#include "barchartwidget.h"
 #include "interventiondialog.h"
 #include "interventionservice.h"
+#include "statschartwidget.h"
+#include "arduinodialog.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateEdit>
@@ -13,50 +15,55 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
+#include <QMap>
 #include <QMarginsF>
 #include <QMessageBox>
 #include <QPageLayout>
 #include <QPageSize>
+#include <QPdfWriter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStringConverter>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
-#include <QTabWidget>
 #include <QTextDocument>
 #include <QTextStream>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
 
 namespace {
 
-enum Col { ColId, ColType, ColZone, ColPriorite, ColStatut, ColDebut, ColFin, ColResp, ColEmploi, ColAlerte, ColCount };
+enum Col { ColId, ColType, ColZone, ColPriorite, ColStatut, ColDebut, ColFin, ColResp, ColAgent, ColEquip, ColAlerte, ColCount };
 
 const QString kDateFmt = QStringLiteral("dd/MM/yyyy HH:mm");
 
 QColor prioriteColor(const QString &p)
 {
-    if (p == Priorite::Critique) return QColor("#CC4E4F");
+    if (p == Priorite::Critique) return QColor("#E05A5B");
     if (p == Priorite::Haute)    return QColor("#E49740");
-    if (p == Priorite::Moyenne)  return QColor("#C6A555");
-    return QColor("#409A71");
+    if (p == Priorite::Moyenne)  return QColor("#D8B65C");
+    return QColor("#3FC98F");
 }
 
 QColor statutColor(const QString &s)
 {
-    if (s == Statut::Terminee) return QColor("#409A71");
-    if (s == Statut::EnCours)  return QColor("#347EA7");
-    if (s == Statut::Annulee)  return QColor("#7A7A7A");
-    return QColor("#162B3E");
+    if (s == Statut::Terminee) return QColor("#3FC98F");
+    if (s == Statut::EnCours)  return QColor("#19C6B7");
+    if (s == Statut::Annulee)  return QColor("#8A9BA5");
+    return QColor("#6CB4E4");   // Planifiée (couleur claire : lisible sur fond sombre)
 }
 
 QStandardItem *makeItem(const QString &text, const QVariant &sortKey)
@@ -70,7 +77,7 @@ QStandardItem *makeItem(const QString &text, const QVariant &sortKey)
 QString fmtHeures(double h)
 {
     const int minutes = qRound(h * 60.0);
-    return QObject::tr("%1 h %2 min").arg(minutes / 60).arg(minutes % 60, 2, 10, QLatin1Char('0'));
+    return QStringLiteral("%1 h %2 min").arg(minutes / 60).arg(minutes % 60, 2, 10, QLatin1Char('0'));
 }
 
 QString csvCell(QString s)
@@ -78,6 +85,44 @@ QString csvCell(QString s)
     s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
     s.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return QLatin1Char('"') + s + QLatin1Char('"');
+}
+
+bool askYesNo(QWidget *parent, const QString &title, const QString &text)
+{
+    QMessageBox box(QMessageBox::Question, title, text, QMessageBox::Yes | QMessageBox::No, parent);
+    box.setButtonText(QMessageBox::Yes, QStringLiteral("Oui"));
+    box.setButtonText(QMessageBox::No, QStringLiteral("Non"));
+    box.setDefaultButton(QMessageBox::No);
+    return box.exec() == QMessageBox::Yes;
+}
+
+// Carte « indicateur » : grande valeur colorée + légende.
+QFrame *makeCard(const QString &objectName, const QString &caption, const QString &color, QLabel *&valueLabel)
+{
+    auto *frame = new QFrame;
+    frame->setObjectName(objectName);
+    auto *lay = new QVBoxLayout(frame);
+    lay->setContentsMargins(14, 12, 14, 12);
+    lay->setSpacing(2);
+    valueLabel = new QLabel(QStringLiteral("0"));
+    valueLabel->setObjectName(QStringLiteral("kpiValue"));
+    valueLabel->setAlignment(Qt::AlignCenter);
+    valueLabel->setStyleSheet(QStringLiteral("color: %1;").arg(color));
+    auto *cap = new QLabel(caption);
+    cap->setObjectName(QStringLiteral("kpiCaption"));
+    cap->setAlignment(Qt::AlignCenter);
+    lay->addWidget(valueLabel);
+    lay->addWidget(cap);
+    return frame;
+}
+
+QDateEdit *makeDateEdit(const QDate &d)
+{
+    auto *e = new QDateEdit(d);
+    e->setCalendarPopup(true);
+    e->setDisplayFormat(QStringLiteral("dd/MM/yyyy"));
+    e->setMinimumWidth(130);   // évite que la date soit coupée (« 16/08/202 »)
+    return e;
 }
 
 } // namespace
@@ -92,33 +137,28 @@ InterventionWidget::InterventionWidget(QWidget *parent) : QWidget(parent)
 
 void InterventionWidget::buildUi()
 {
+    auto button = [this](const QString &text, const char *objName, auto slot) {
+        auto *b = new QPushButton(text);
+        if (objName && *objName) b->setObjectName(QString::fromLatin1(objName));
+        b->setCursor(Qt::PointingHandCursor);
+        connect(b, &QPushButton::clicked, this, slot);
+        return b;
+    };
+
     // ----- Titre + indicateurs -----
     auto *title = new QLabel(tr("Gestion des interventions"));
-    title->setObjectName("title");
+    title->setObjectName(QStringLiteral("title"));
 
-    auto makeKpi = [this](const QString &caption, QLabel *&valueLabel) {
-        auto *frame = new QFrame;
-        frame->setObjectName("kpi");
-        auto *lay = new QVBoxLayout(frame);
-        valueLabel = new QLabel("0");
-        valueLabel->setObjectName("kpiValue");
-        valueLabel->setAlignment(Qt::AlignCenter);
-        auto *cap = new QLabel(caption);
-        cap->setObjectName("kpiCaption");
-        cap->setAlignment(Qt::AlignCenter);
-        lay->addWidget(valueLabel);
-        lay->addWidget(cap);
-        return frame;
-    };
     auto *kpiRow = new QHBoxLayout;
-    kpiRow->addWidget(makeKpi(tr("Interventions"), m_kTotal));
-    kpiRow->addWidget(makeKpi(tr("En cours"), m_kEnCours));
-    kpiRow->addWidget(makeKpi(tr("En retard"), m_kRetard));
-    kpiRow->addWidget(makeKpi(tr("Critiques actives"), m_kCritiques));
+    kpiRow->setSpacing(12);
+    kpiRow->addWidget(makeCard(QStringLiteral("kpi"), tr("Interventions"), QStringLiteral("#FFFFFF"), m_kTotal));
+    kpiRow->addWidget(makeCard(QStringLiteral("kpi"), tr("En cours"), QStringLiteral("#19C6B7"), m_kEnCours));
+    kpiRow->addWidget(makeCard(QStringLiteral("kpi"), tr("En retard"), QStringLiteral("#E49740"), m_kRetard));
+    kpiRow->addWidget(makeCard(QStringLiteral("kpi"), tr("Critiques actives"), QStringLiteral("#E05A5B"), m_kCritiques));
 
-    // ----- Filtres -----
+    // ================= Onglet 1 : liste =================
     m_search = new QLineEdit;
-    m_search->setPlaceholderText(tr("Rechercher (n°, type, zone, responsable, statut…)"));
+    m_search->setPlaceholderText(tr("Rechercher (n°, type, zone, responsable, agent, statut…)"));
     m_search->setClearButtonEnabled(true);
 
     m_fStatut = new QComboBox;
@@ -136,12 +176,8 @@ void InterventionWidget::buildUi()
         m_fZone->addItem(z.nom, z.id);
 
     m_fPeriode = new QCheckBox(tr("Période du"));
-    m_fDu = new QDateEdit(QDate::currentDate().addMonths(-3));
-    m_fAu = new QDateEdit(QDate::currentDate().addMonths(1));
-    for (auto *e : {m_fDu, m_fAu}) {
-        e->setCalendarPopup(true);
-        e->setDisplayFormat(QStringLiteral("dd/MM/yyyy"));
-    }
+    m_fDu = makeDateEdit(QDate::currentDate().addMonths(-3));
+    m_fAu = makeDateEdit(QDate::currentDate().addMonths(1));
 
     auto *filters1 = new QHBoxLayout;
     filters1->addWidget(m_search, 3);
@@ -155,10 +191,9 @@ void InterventionWidget::buildUi()
     filters2->addWidget(new QLabel(tr("au")));
     filters2->addWidget(m_fAu);
 
-    // ----- Tableau -----
     m_model = new QStandardItemModel(0, ColCount, this);
-    m_model->setHorizontalHeaderLabels({tr("N°"), tr("Type"), tr("Zone"), tr("Priorité"), tr("Statut"),
-                                        tr("Début"), tr("Fin"), tr("Responsable"), tr("Emploi"), tr("Alerte")});
+    m_model->setHorizontalHeaderLabels({tr("N°"), tr("Type"), tr("Zone"), tr("Priorité"), tr("Statut"), tr("Début"),
+                                        tr("Fin"), tr("Responsable"), tr("Agent"), tr("Équipement"), tr("Alerte")});
     m_model->setSortRole(Qt::UserRole);
 
     m_table = new QTableView;
@@ -167,6 +202,7 @@ void InterventionWidget::buildUi()
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setAlternatingRowColors(true);
+    m_table->setShowGrid(false);
     m_table->verticalHeader()->hide();
     m_table->horizontalHeader()->setStretchLastSection(true);
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -174,13 +210,6 @@ void InterventionWidget::buildUi()
     m_table->sortByColumn(ColDebut, Qt::DescendingOrder);
     connect(m_table, &QTableView::doubleClicked, this, &InterventionWidget::onEdit);
 
-    // ----- Actions -----
-    auto button = [this](const QString &text, const char *objName, auto slot) {
-        auto *b = new QPushButton(text);
-        if (objName && *objName) b->setObjectName(objName);
-        connect(b, &QPushButton::clicked, this, slot);
-        return b;
-    };
     auto *crud = new QHBoxLayout;
     crud->addWidget(button(tr("Ajouter"), "ok", &InterventionWidget::onAdd));
     crud->addWidget(button(tr("Modifier"), "", &InterventionWidget::onEdit));
@@ -188,76 +217,106 @@ void InterventionWidget::buildUi()
     crud->addWidget(button(tr("Annuler l'intervention"), "warn", &InterventionWidget::onCancel));
     crud->addWidget(button(tr("Supprimer"), "danger", &InterventionWidget::onDelete));
     crud->addStretch();
-    crud->addWidget(button(tr("Historique"), "", &InterventionWidget::onHistory));
+    crud->addWidget(button(tr("Capteur Arduino"), "", &InterventionWidget::onArduino));
     crud->addWidget(button(tr("Export PDF"), "", &InterventionWidget::exportPdf));
     crud->addWidget(button(tr("Export CSV"), "", &InterventionWidget::exportCsv));
 
-    auto *metiers = new QHBoxLayout;
-    metiers->addWidget(new QLabel(tr("Aide à la décision :")));
-    metiers->addWidget(button(tr("Recalculer la priorité"), "", &InterventionWidget::onRecalcPriority));
-    metiers->addWidget(button(tr("Vérifier les prérequis"), "", &InterventionWidget::onPrerequisites));
-    metiers->addWidget(button(tr("Estimer la durée"), "", &InterventionWidget::onEstimate));
-    metiers->addWidget(button(tr("Interventions en retard"), "warn", &InterventionWidget::onLate));
-    metiers->addStretch();
-
-    m_msg = new QLabel;
-    m_msg->setObjectName("message");
-
     auto *listPage = new QWidget;
     auto *listLay = new QVBoxLayout(listPage);
+    listLay->setContentsMargins(14, 14, 14, 14);
+    listLay->setSpacing(10);
     listLay->addLayout(filters1);
     listLay->addLayout(filters2);
     listLay->addWidget(m_table, 1);
     listLay->addLayout(crud);
-    listLay->addLayout(metiers);
 
-    // ----- Onglet statistiques -----
-    m_sDim = new QComboBox;
-    m_sDim->addItem(tr("Statut"), "statut");
-    m_sDim->addItem(tr("Priorité"), "priorite");
-    m_sDim->addItem(tr("Type"), "type");
-    m_sDim->addItem(tr("Zone"), "zone");
-    m_sDim->addItem(tr("Mois"), "mois");
-    m_sPeriode = new QCheckBox(tr("Période du"));
-    m_sDu = new QDateEdit(QDate::currentDate().addMonths(-3));
-    m_sAu = new QDateEdit(QDate::currentDate().addMonths(1));
-    for (auto *e : {m_sDu, m_sAu}) {
-        e->setCalendarPopup(true);
-        e->setDisplayFormat(QStringLiteral("dd/MM/yyyy"));
+    // ================= Onglet 2 : statistiques (style moderne) =================
+    auto *pillRow = new QHBoxLayout;
+    pillRow->setSpacing(8);
+    m_dimGroup = new QButtonGroup(this);
+    m_dimGroup->setExclusive(true);
+    const QVector<QPair<QString, QString>> dims = {
+        {tr("Statut"), QStringLiteral("statut")}, {tr("Priorité"), QStringLiteral("priorite")},
+        {tr("Type"), QStringLiteral("type")},     {tr("Zone"), QStringLiteral("zone")},
+        {tr("Mois"), QStringLiteral("mois")},     {tr("Agent"), QStringLiteral("agent")}};
+    bool first = true;
+    for (const auto &d : dims) {
+        auto *b = new QPushButton(d.first);
+        b->setObjectName(QStringLiteral("pill"));
+        b->setCheckable(true);
+        b->setChecked(first);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setProperty("dim", d.second);
+        m_dimGroup->addButton(b);
+        pillRow->addWidget(b);
+        first = false;
     }
-    m_sTotal = new QLabel;
-    m_chart = new BarChartWidget;
+    pillRow->addStretch();
+    m_sPeriode = new QCheckBox(tr("Période du"));
+    m_sDu = makeDateEdit(QDate::currentDate().addMonths(-3));
+    m_sAu = makeDateEdit(QDate::currentDate().addMonths(1));
+    pillRow->addWidget(m_sPeriode);
+    pillRow->addWidget(m_sDu);
+    pillRow->addWidget(new QLabel(tr("au")));
+    pillRow->addWidget(m_sAu);
 
+    auto *cardRow = new QHBoxLayout;
+    cardRow->setSpacing(12);
+    cardRow->addWidget(makeCard(QStringLiteral("statCard"), tr("Interventions"), QStringLiteral("#FFFFFF"), m_cTotal));
+    cardRow->addWidget(makeCard(QStringLiteral("statCard"), tr("Taux de clôture"), QStringLiteral("#3FC98F"), m_cRate));
+    cardRow->addWidget(makeCard(QStringLiteral("statCard"), tr("En retard"), QStringLiteral("#E49740"), m_cLate));
+    cardRow->addWidget(makeCard(QStringLiteral("statCard"), tr("Durée moyenne"), QStringLiteral("#19C6B7"), m_cDuree));
+
+    m_chart = new StatsChartWidget;
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidget(m_chart);
+    scroll->viewport()->setAutoFillBackground(false);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"
+                                         "QScrollArea > QWidget > QWidget { background: transparent; }"));
+
+    auto *chartCard = new QFrame;
+    chartCard->setObjectName(QStringLiteral("card"));
+    auto *chartLay = new QVBoxLayout(chartCard);
+    chartLay->setContentsMargins(4, 4, 4, 4);
+    chartLay->addWidget(scroll);
 
     auto *statsPage = new QWidget;
     auto *statsLay = new QVBoxLayout(statsPage);
-    auto *statsTop = new QHBoxLayout;
-    statsTop->addWidget(new QLabel(tr("Répartition par :")));
-    statsTop->addWidget(m_sDim);
-    statsTop->addSpacing(16);
-    statsTop->addWidget(m_sPeriode);
-    statsTop->addWidget(m_sDu);
-    statsTop->addWidget(new QLabel(tr("au")));
-    statsTop->addWidget(m_sAu);
-    statsTop->addStretch();
-    statsTop->addWidget(m_sTotal);
-    statsLay->addLayout(statsTop);
-    statsLay->addWidget(scroll, 1);
+    statsLay->setContentsMargins(14, 14, 14, 14);
+    statsLay->setSpacing(12);
+    statsLay->addLayout(pillRow);
+    statsLay->addLayout(cardRow);
+    statsLay->addWidget(chartCard, 1);
 
+    // ================= Onglets + métiers à côté des onglets =================
     auto *tabs = new QTabWidget;
+    tabs->tabBar()->setExpanding(false);
+    tabs->tabBar()->setCursor(Qt::PointingHandCursor);
     tabs->addTab(listPage, tr("Liste des interventions"));
     tabs->addTab(statsPage, tr("Statistiques"));
 
+    auto *metiers = new QWidget;
+    auto *metiersLay = new QHBoxLayout(metiers);
+    metiersLay->setContentsMargins(0, 0, 0, 6);
+    metiersLay->setSpacing(8);
+    metiersLay->addWidget(button(tr("Estimer la durée"), "metier", &InterventionWidget::onEstimate));
+    metiersLay->addWidget(button(tr("Détecter les conflits"), "metier", &InterventionWidget::onConflicts));
+    tabs->setCornerWidget(metiers, Qt::TopRightCorner);
+
+    m_msg = new QLabel;
+    m_msg->setObjectName(QStringLiteral("message"));
+
     auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(20, 16, 20, 16);
+    root->setSpacing(12);
     root->addWidget(title);
     root->addLayout(kpiRow);
     root->addWidget(tabs, 1);
     root->addWidget(m_msg);
 
-    // ----- Connexions (après construction pour éviter les rafraîchissements prématurés) -----
+    // ----- Connexions (après construction : évite les rafraîchissements prématurés) -----
     connect(m_search, &QLineEdit::textChanged, this, &InterventionWidget::refresh);
     for (auto *c : {m_fStatut, m_fPriorite, m_fType, m_fZone})
         connect(c, &QComboBox::currentIndexChanged, this, &InterventionWidget::refresh);
@@ -265,7 +324,7 @@ void InterventionWidget::buildUi()
     connect(m_fDu, &QDateEdit::dateChanged, this, &InterventionWidget::refresh);
     connect(m_fAu, &QDateEdit::dateChanged, this, &InterventionWidget::refresh);
 
-    connect(m_sDim, &QComboBox::currentIndexChanged, this, &InterventionWidget::refreshStats);
+    connect(m_dimGroup, &QButtonGroup::buttonClicked, this, &InterventionWidget::refreshStats);
     connect(m_sPeriode, &QCheckBox::toggled, this, &InterventionWidget::refreshStats);
     connect(m_sDu, &QDateEdit::dateChanged, this, &InterventionWidget::refreshStats);
     connect(m_sAu, &QDateEdit::dateChanged, this, &InterventionWidget::refreshStats);
@@ -305,90 +364,137 @@ void InterventionWidget::notify(const QString &text)
 
 void InterventionWidget::refresh()
 {
+    syncZoneFilter();
+
     QString err;
     m_shown = InterventionService::list(currentFilter(), &err);
     if (!err.isEmpty())
         QMessageBox::critical(this, tr("Erreur base de données"), err);
 
-    const QVector<Intervention> late = InterventionService::interventionsEnRetard();
-    QSet<int> lateIds;
-    for (const Intervention &l : late)
-        lateIds.insert(l.id);
+    populateTable(m_shown);
 
-    populateTable(lateIds);
-    updateKpis(late);
+    // indicateurs (toujours calculés sur l'ensemble des interventions, sans filtre)
+    const QVector<Intervention> all = InterventionService::list();
+    const QDateTime now = QDateTime::currentDateTime();
+    int enCours = 0, retard = 0, critiques = 0;
+    for (const Intervention &i : all) {
+        if (i.statut == Statut::EnCours) {
+            ++enCours;
+            if (i.fin.isValid() && i.fin < now) ++retard;
+        }
+        const bool active = i.statut == Statut::Planifiee || i.statut == Statut::EnCours;
+        if (active && i.priorite == Priorite::Critique) ++critiques;
+    }
+    m_kTotal->setText(QString::number(all.size()));
+    m_kEnCours->setText(QString::number(enCours));
+    m_kRetard->setText(QString::number(retard));
+    m_kCritiques->setText(QString::number(critiques));
+
     refreshStats();
 }
 
-void InterventionWidget::populateTable(const QSet<int> &lateIds)
+void InterventionWidget::populateTable(const QVector<Intervention> &rows)
 {
     auto *header = m_table->horizontalHeader();
     const int sortSection = header->sortIndicatorSection();
     const Qt::SortOrder sortOrder = header->sortIndicatorOrder();
+    const QDateTime now = QDateTime::currentDateTime();
+
+    const int scrollPos = m_table->verticalScrollBar()->value();
 
     m_table->setSortingEnabled(false);
     m_model->setRowCount(0);
 
-    for (const Intervention &i : std::as_const(m_shown)) {
+    QFont bold = m_table->font();
+    bold.setBold(true);
+
+    for (const Intervention &i : rows) {
         auto *id = makeItem(QString::number(i.id), i.id);
         id->setData(i.id, Qt::DisplayRole);
+
         auto *prio = makeItem(i.priorite, int(InterventionService::priorites().indexOf(i.priorite)));
         prio->setForeground(prioriteColor(i.priorite));
-        QFont bold = prio->font();
-        bold.setBold(true);
         prio->setFont(bold);
+
         auto *statut = makeItem(i.statut, i.statut);
         statut->setForeground(statutColor(i.statut));
-        const bool late = lateIds.contains(i.id);
+        statut->setFont(bold);
+
+        const bool late = i.statut == Statut::EnCours && i.fin.isValid() && i.fin < now;
         auto *alerte = makeItem(late ? tr("En retard") : QString(), late ? 1 : 0);
-        alerte->setForeground(QColor("#CC4E4F"));
+        alerte->setForeground(QColor("#E05A5B"));
         alerte->setFont(bold);
 
+        const QString dash = QStringLiteral("—");
         m_model->appendRow({id,
                             makeItem(i.type, i.type),
                             makeItem(i.zoneNom, i.zoneNom),
                             prio,
                             statut,
                             makeItem(i.debut.toString(kDateFmt), i.debut.toString(Qt::ISODate)),
-                            makeItem(i.fin.toString(kDateFmt), i.fin.toString(Qt::ISODate)),
-                            makeItem(i.responsable, i.responsable),
-                            makeItem(i.idEmploi > 0 ? QStringLiteral("#%1").arg(i.idEmploi) : QStringLiteral("—"), i.idEmploi),
+                            makeItem(i.fin.isValid() ? i.fin.toString(kDateFmt) : dash, i.fin.toString(Qt::ISODate)),
+                            makeItem(i.responsable.isEmpty() ? dash : i.responsable, i.responsable),
+                            makeItem(i.agentNom.isEmpty() ? dash : i.agentNom, i.agentNom),
+                            makeItem(i.equipementNom.isEmpty() ? dash : i.equipementNom, i.equipementNom),
                             alerte});
     }
 
     m_table->setSortingEnabled(true);
     m_table->sortByColumn(sortSection, sortOrder);
+    m_table->verticalScrollBar()->setValue(scrollPos);
 }
 
-void InterventionWidget::updateKpis(const QVector<Intervention> &late)
+void InterventionWidget::syncZoneFilter()
 {
-    const QVector<Intervention> all = InterventionService::list();
-    int enCours = 0, critiques = 0;
-    for (const Intervention &i : all) {
-        if (i.statut == Statut::EnCours) ++enCours;
-        const bool active = i.statut == Statut::Planifiee || i.statut == Statut::EnCours;
-        if (active && i.priorite == Priorite::Critique) ++critiques;
+    if (!m_fZone) return;
+    const int current = m_fZone->currentData().toInt();
+    const QSignalBlocker block(m_fZone);
+    m_fZone->clear();
+    m_fZone->addItem(tr("Toutes les zones"), 0);
+    for (const ZoneItem &z : InterventionService::zones())
+        m_fZone->addItem(z.nom, z.id);
+    const int idx = m_fZone->findData(current);
+    m_fZone->setCurrentIndex(idx >= 0 ? idx : 0);
+}
+
+bool InterventionWidget::selectRow(int id)
+{
+    for (int r = 0; r < m_model->rowCount(); ++r) {
+        QStandardItem *it = m_model->item(r, ColId);
+        if (it && it->data(Qt::DisplayRole).toInt() == id) {
+            m_table->selectRow(r);
+            m_table->scrollTo(m_model->index(r, ColId), QAbstractItemView::PositionAtCenter);
+            return true;
+        }
     }
-    m_kTotal->setText(QString::number(all.size()));
-    m_kEnCours->setText(QString::number(enCours));
-    m_kRetard->setText(QString::number(late.size()));
-    m_kCritiques->setText(QString::number(critiques));
+    return false;
 }
 
 void InterventionWidget::refreshStats()
 {
-    if (!m_sDim) return;
+    if (!m_chart || !m_dimGroup || !m_dimGroup->checkedButton()) return;
+
     InterventionFilter f;
     f.periode = m_sPeriode->isChecked();
     f.du = m_sDu->date();
     f.au = m_sAu->date();
 
-    const Counts counts = InterventionService::repartition(m_sDim->currentData().toString(), f);
-    int total = 0;
-    for (const auto &c : counts)
-        total += c.second;
-    m_chart->setData(counts, tr("Interventions par %1").arg(m_sDim->currentText().toLower()));
-    m_sTotal->setText(tr("%1 intervention(s)").arg(total));
+    const QString dimKey = m_dimGroup->checkedButton()->property("dim").toString();
+    const QString dimLabel = m_dimGroup->checkedButton()->text().toLower();
+
+    const Counts counts = InterventionService::repartition(dimKey, f);
+    const StatsSummary s = InterventionService::resume(f);
+
+    m_cTotal->setText(QString::number(s.total));
+    m_cRate->setText(QStringLiteral("%1 %").arg(s.total > 0 ? qRound(100.0 * s.terminees / s.total) : 0));
+    m_cLate->setText(QString::number(s.enRetard));
+    m_cDuree->setText(s.dureeMoyenneH < 0 ? QStringLiteral("—") : fmtHeures(s.dureeMoyenneH));
+
+    const QString periode = f.periode
+        ? tr("Du %1 au %2").arg(f.du.toString(QStringLiteral("dd/MM/yyyy")), f.au.toString(QStringLiteral("dd/MM/yyyy")))
+        : tr("Toutes les dates");
+    m_chart->setData(counts, tr("Répartition par %1").arg(dimLabel),
+                     tr("%1 · %2 intervention(s)").arg(periode).arg(s.total));
 }
 
 // ------------------------------------------------------------------ CRUD
@@ -398,61 +504,33 @@ void InterventionWidget::onAdd()
     InterventionDialog dlg(0, this);
     if (dlg.exec() != QDialog::Accepted)
         return;
-    Intervention i = dlg.result();
-    QString err;
-    if (!InterventionService::add(i, &err)) {
-        QMessageBox::critical(this, tr("Création impossible"), err);
-        return;
-    }
-    notify(tr("Intervention #%1 créée.").arg(i.id));
+    const int newId = dlg.result().id;                 // le formulaire a déjà enregistré dans Oracle
     refresh();
+    if (selectRow(newId))
+        notify(tr("Intervention #%1 créée.").arg(newId));
+    else
+        notify(tr("Intervention #%1 créée, mais masquée par les filtres actuels de la liste.").arg(newId));
 }
 
 void InterventionWidget::onEdit()
 {
     const int id = selectedId();
     if (!id) return;
-    const auto cur = InterventionService::get(id);
-    if (!cur) return;
-
     InterventionDialog dlg(id, this);
     if (dlg.exec() != QDialog::Accepted)
         return;
-    const Intervention r = dlg.result();
-
-    // Réouverture d'une intervention terminée : justification obligatoire
-    QString justification;
-    if (cur->statut == Statut::Terminee && r.statut != Statut::Terminee) {
-        bool ok = false;
-        justification = QInputDialog::getText(this, tr("Réouverture"),
-                                              tr("Justification de la réouverture :"), QLineEdit::Normal, QString(), &ok);
-        if (!ok) return;
-    }
-    // Démarrage : avertir si les prérequis ne sont pas réunis (mission « non prête »)
-    if (cur->statut == Statut::Planifiee && r.statut == Statut::EnCours) {
-        const QStringList manques = InterventionService::prerequis(r);
-        if (!manques.isEmpty()
-            && QMessageBox::question(this, tr("Mission non prête"),
-                   tr("Les prérequis ne sont pas réunis :\n\n• %1\n\nDémarrer quand même ?")
-                       .arg(manques.join(QStringLiteral("\n• ")))) != QMessageBox::Yes)
-            return;
-    }
-
-    QString err;
-    if (!InterventionService::update(r, justification, &err)) {
-        QMessageBox::critical(this, tr("Modification impossible"), err);
-        return;
-    }
-    notify(tr("Intervention #%1 mise à jour.").arg(id));
     refresh();
+    if (selectRow(id))
+        notify(tr("Intervention #%1 mise à jour.").arg(id));
+    else
+        notify(tr("Intervention #%1 mise à jour, mais masquée par les filtres actuels de la liste.").arg(id));
 }
 
 void InterventionWidget::onDelete()
 {
     const int id = selectedId();
     if (!id) return;
-    if (QMessageBox::question(this, tr("Confirmation"),
-            tr("Supprimer définitivement l'intervention #%1 ?").arg(id)) != QMessageBox::Yes)
+    if (!askYesNo(this, tr("Confirmation"), tr("Supprimer définitivement l'intervention #%1 ?").arg(id)))
         return;
     QString err;
     if (!InterventionService::remove(id, &err)) {
@@ -467,8 +545,7 @@ void InterventionWidget::onCancel()
 {
     const int id = selectedId();
     if (!id) return;
-    if (QMessageBox::question(this, tr("Confirmation"),
-            tr("Annuler l'intervention #%1 ? Les équipements affectés seront libérés.").arg(id)) != QMessageBox::Yes)
+    if (!askYesNo(this, tr("Confirmation"), tr("Annuler l'intervention #%1 ?").arg(id)))
         return;
     QString err;
     if (!InterventionService::cancel(id, &err)) {
@@ -485,6 +562,10 @@ void InterventionWidget::onClose()
     if (!id) return;
     const auto cur = InterventionService::get(id);
     if (!cur) return;
+    if (cur->statut != Statut::EnCours) {
+        QMessageBox::warning(this, tr("Clôture impossible"), tr("Seule une intervention « En cours » peut être clôturée."));
+        return;
+    }
 
     QString compteRendu = cur->compteRendu;
     QDateTime fin = QDateTime::currentDateTime();
@@ -493,7 +574,7 @@ void InterventionWidget::onClose()
     while (true) {
         QDialog dlg(this);
         dlg.setWindowTitle(tr("Clôturer l'intervention #%1").arg(id));
-        dlg.setMinimumWidth(460);
+        dlg.setMinimumWidth(480);
         auto *cr = new QPlainTextEdit(compteRendu);
         cr->setPlaceholderText(tr("Compte-rendu (20 caractères minimum)"));
         auto *dte = new QDateTimeEdit(fin);
@@ -503,6 +584,8 @@ void InterventionWidget::onClose()
         form->addRow(tr("Fin réelle"), dte);
         form->addRow(tr("Compte-rendu *"), cr);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        bb->button(QDialogButtonBox::Ok)->setText(tr("Clôturer"));
+        bb->button(QDialogButtonBox::Cancel)->setText(tr("Annuler"));
         connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
         connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
         auto *lay = new QVBoxLayout(&dlg);
@@ -524,97 +607,85 @@ void InterventionWidget::onClose()
     }
 }
 
-// ------------------------------------------------------------------ métiers avancés
+// ------------------------------------------------------------------ métiers
 
-void InterventionWidget::onRecalcPriority()
-{
-    const int id = selectedId();
-    if (!id) return;
-    const PriorityResult r = InterventionService::recalculerPriorite(id, false);
-    if (!r.changee) {
-        QMessageBox::information(this, tr("Recalcul de priorité"),
-            tr("Priorité inchangée (%1).\n\n%2").arg(r.ancienne, r.explication));
-        return;
-    }
-    if (QMessageBox::question(this, tr("Recalcul de priorité"),
-            tr("Priorité suggérée : %1 → %2\n\n%3\n\nAppliquer ?").arg(r.ancienne, r.nouvelle, r.explication))
-        == QMessageBox::Yes) {
-        InterventionService::recalculerPriorite(id, true);
-        notify(tr("Priorité de l'intervention #%1 ajustée : %2.").arg(id).arg(r.nouvelle));
-        refresh();
-    }
-}
-
-void InterventionWidget::onPrerequisites()
-{
-    const int id = selectedId();
-    if (!id) return;
-    const auto cur = InterventionService::get(id);
-    if (!cur) return;
-    const QStringList manques = InterventionService::prerequis(*cur);
-    if (manques.isEmpty())
-        QMessageBox::information(this, tr("Prérequis"), tr("Mission PRÊTE : emploi valide et équipements disponibles."));
-    else
-        QMessageBox::warning(this, tr("Prérequis"),
-            tr("Mission NON PRÊTE :\n\n• %1").arg(manques.join(QStringLiteral("\n• "))));
-}
-
+// Métier 1 : estimer la durée d'une intervention d'après l'historique des interventions terminées.
 void InterventionWidget::onEstimate()
 {
     const int id = selectedId();
     if (!id) return;
     const auto cur = InterventionService::get(id);
     if (!cur) return;
-    const DurationEstimate d = InterventionService::estimerDuree(cur->type, cur->idZone);
-    if (d.heures < 0)
-        QMessageBox::information(this, tr("Estimation de durée"), tr("Pas assez d'historique pour estimer la durée."));
-    else
-        QMessageBox::information(this, tr("Estimation de durée"),
-            tr("Durée estimée : %1\n\nBase : %2 (%3 intervention(s) terminée(s)).")
-                .arg(fmtHeures(d.heures), d.base).arg(d.echantillon));
-}
 
-void InterventionWidget::onLate()
-{
-    const QVector<Intervention> late = InterventionService::interventionsEnRetard();
-    if (late.isEmpty()) {
-        QMessageBox::information(this, tr("Escalade de retard"), tr("Aucune intervention en retard."));
+    const DurationEstimate d = InterventionService::estimerDuree(cur->type, cur->idZone);
+    if (d.heures < 0) {
+        QMessageBox::information(this, tr("Estimation de durée"),
+                                 tr("Pas assez de données : aucune intervention « %1 » terminée pour estimer la durée.").arg(cur->type));
         return;
     }
-    const QDateTime now = QDateTime::currentDateTime();
-    QStringList lines;
-    for (const Intervention &i : late) {
-        const qint64 h = i.fin.secsTo(now) / 3600;
-        lines << tr("#%1 %2 — %3 — fin prévue %4 (%5 h de retard)")
-                     .arg(i.id).arg(i.type, i.zoneNom, i.fin.toString(kDateFmt)).arg(h);
+
+    const QDateTime finEstimee = cur->debut.addSecs(qint64(d.heures * 3600.0));
+    QString text = tr("Durée estimée : %1\n\nBase de calcul : %2 (%3 intervention(s)).\n")
+                       .arg(fmtHeures(d.heures), d.base).arg(d.echantillon);
+    if (cur->fin.isValid())
+        text += tr("Durée actuellement prévue : %1\n").arg(fmtHeures(cur->debut.secsTo(cur->fin) / 3600.0));
+    text += tr("Fin estimée : %1").arg(finEstimee.toString(kDateFmt));
+
+    const bool modifiable = cur->statut == Statut::Planifiee || cur->statut == Statut::EnCours;
+    if (!modifiable) {
+        QMessageBox::information(this, tr("Estimation de durée"), text);
+        return;
     }
-    QMessageBox::warning(this, tr("Escalade de retard"),
-        tr("%1 intervention(s) en dépassement de délai — à signaler au responsable :\n\n%2")
-            .arg(late.size()).arg(lines.join(QLatin1Char('\n'))));
+    if (!askYesNo(this, tr("Estimation de durée"),
+                  text + tr("\n\nAppliquer cette date de fin à l'intervention #%1 ?").arg(id)))
+        return;
+
+    QString err;
+    if (!InterventionService::appliquerFinEstimee(id, finEstimee, &err)) {
+        QMessageBox::warning(this, tr("Estimation de durée"), err);
+        return;
+    }
+    notify(tr("Date de fin de l'intervention #%1 fixée au %2.").arg(id).arg(finEstimee.toString(kDateFmt)));
+    refresh();
 }
 
-void InterventionWidget::onHistory()
+// Métier 2 : détecter les chevauchements d'horaires (même agent ou même équipement).
+void InterventionWidget::onConflicts()
 {
-    const int id = selectedId();
-    if (!id) return;
-    const QVector<HistoryEntry> h = InterventionService::historique(id);
+    const QVector<Conflict> conflicts = InterventionService::detecterConflits();
+    if (conflicts.isEmpty()) {
+        QMessageBox::information(this, tr("Conflits de planning"),
+                                 tr("Aucun conflit : aucune intervention active ne se chevauche avec un même agent ou un même équipement."));
+        return;
+    }
 
     QDialog dlg(this);
-    dlg.setWindowTitle(tr("Historique de l'intervention #%1").arg(id));
-    dlg.resize(760, 360);
-    auto *table = new QTableWidget(int(h.size()), 3, &dlg);
-    table->setHorizontalHeaderLabels({tr("Date"), tr("Action"), tr("Détail")});
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->horizontalHeader()->setStretchLastSection(true);
+    dlg.setWindowTitle(tr("Conflits de planning"));
+    dlg.resize(820, 380);
+    auto *info = new QLabel(tr("%1 conflit(s) détecté(s) entre interventions actives (Planifiée / En cours) :").arg(conflicts.size()));
+    auto *table = new QTableWidget(conflicts.size(), 4);
+    table->setHorizontalHeaderLabels({tr("Intervention A"), tr("Intervention B"), tr("Cause"), tr("Chevauchement dès")});
     table->verticalHeader()->hide();
-    for (int r = 0; r < h.size(); ++r) {
-        table->setItem(r, 0, new QTableWidgetItem(h[r].date.toString(kDateFmt)));
-        table->setItem(r, 1, new QTableWidgetItem(h[r].action));
-        table->setItem(r, 2, new QTableWidgetItem(h[r].detail));
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setAlternatingRowColors(true);
+    table->setShowGrid(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    for (int r = 0; r < conflicts.size(); ++r) {
+        const Conflict &c = conflicts[r];
+        table->setItem(r, 0, new QTableWidgetItem(QStringLiteral("#%1 — %2").arg(c.idA).arg(c.typeA)));
+        table->setItem(r, 1, new QTableWidgetItem(QStringLiteral("#%1 — %2").arg(c.idB).arg(c.typeB)));
+        table->setItem(r, 2, new QTableWidgetItem(c.cause));
+        table->setItem(r, 3, new QTableWidgetItem(qMax(c.debutA, c.debutB).toString(kDateFmt)));
     }
     table->resizeColumnsToContents();
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    bb->button(QDialogButtonBox::Close)->setText(tr("Fermer"));
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     auto *lay = new QVBoxLayout(&dlg);
-    lay->addWidget(h.isEmpty() ? static_cast<QWidget *>(new QLabel(tr("Aucun événement enregistré."))) : table);
+    lay->addWidget(info);
+    lay->addWidget(table, 1);
+    lay->addWidget(bb);
     dlg.exec();
 }
 
@@ -633,11 +704,11 @@ void InterventionWidget::exportCsv()
     QTextStream out(&f);
     out.setEncoding(QStringConverter::Utf8);
     out.setGenerateByteOrderMark(true);   // accents corrects dans Excel
-    out << "N°;Type;Zone;Priorité;Statut;Début;Fin;Responsable;Emploi;Description;Compte-rendu\n";
+    out << "N°;Type;Zone;Priorité;Statut;Début;Fin;Responsable;Agent;Équipement;Description;Compte-rendu\n";
     for (const Intervention &i : std::as_const(m_shown)) {
         out << i.id << ';' << csvCell(i.type) << ';' << csvCell(i.zoneNom) << ';' << csvCell(i.priorite) << ';'
             << csvCell(i.statut) << ';' << i.debut.toString(kDateFmt) << ';' << i.fin.toString(kDateFmt) << ';'
-            << csvCell(i.responsable) << ';' << (i.idEmploi > 0 ? QString::number(i.idEmploi) : QString()) << ';'
+            << csvCell(i.responsable) << ';' << csvCell(i.agentNom) << ';' << csvCell(i.equipementNom) << ';'
             << csvCell(i.description) << ';' << csvCell(i.compteRendu) << '\n';
     }
     notify(tr("%1 intervention(s) exportée(s) en CSV.").arg(m_shown.size()));
@@ -646,27 +717,86 @@ void InterventionWidget::exportCsv()
 void InterventionWidget::exportPdf()
 {
     const QString path = QFileDialog::getSaveFileName(this, tr("Exporter en PDF"),
-                                                      QStringLiteral("interventions.pdf"), tr("Document PDF (*.pdf)"));
+                                                      QStringLiteral("interventions_par_jour.pdf"), tr("Document PDF (*.pdf)"));
     if (path.isEmpty()) return;
 
+    // Regroupement par JOUR (date de début), du plus ancien au plus récent ; une page (ou plus) par jour.
+    QMap<QDate, QVector<const Intervention *>> parJour;
+    for (const Intervention &i : std::as_const(m_shown))
+        parJour[i.debut.date()].append(&i);
+    for (auto it = parJour.begin(); it != parJour.end(); ++it)
+        std::sort(it.value().begin(), it.value().end(),
+                  [](const Intervention *a, const Intervention *b) { return a->debut < b->debut; });
+
+    const QLocale fr(QLocale::French, QLocale::Tunisia);
+    const QString hFmt = QStringLiteral("HH:mm");
+
     QString html = QStringLiteral(
-        "<h2 style='color:#162B3E'>Smart Weather Management — Interventions</h2>"
-        "<p>Édité le %1 — %2 intervention(s)</p>"
-        "<table border='1' cellspacing='0' cellpadding='4' width='100%'>"
-        "<tr style='background-color:#162B3E;color:white'>"
-        "<th>N°</th><th>Type</th><th>Zone</th><th>Priorité</th><th>Statut</th>"
-        "<th>Début</th><th>Fin</th><th>Responsable</th></tr>")
-        .arg(QDateTime::currentDateTime().toString(kDateFmt)).arg(m_shown.size());
-    for (const Intervention &i : std::as_const(m_shown)) {
-        html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td><td>%7</td><td>%8</td></tr>")
-                    .arg(i.id)
-                    .arg(i.type.toHtmlEscaped(), i.zoneNom.toHtmlEscaped(), i.priorite.toHtmlEscaped(), i.statut.toHtmlEscaped(),
-                         i.debut.toString(kDateFmt), i.fin.toString(kDateFmt), i.responsable.toHtmlEscaped());
+        "<h1 style='color:#162B3E'>Smart Weather Management — Interventions par jour</h1>"
+        "<p>Édité le %1 — %2 intervention(s) sur %3 jour(s)</p>")
+        .arg(QDateTime::currentDateTime().toString(kDateFmt)).arg(m_shown.size()).arg(parJour.size());
+
+    if (parJour.isEmpty())
+        html += QStringLiteral("<p><i>Aucune intervention à exporter.</i></p>");
+
+    bool premier = true;
+    for (auto it = parJour.cbegin(); it != parJour.cend(); ++it) {
+        QString titre = fr.toString(it.key(), QStringLiteral("dddd dd MMMM yyyy"));
+        if (!titre.isEmpty()) titre[0] = titre.at(0).toUpper();
+
+        int crit = 0;
+        for (const Intervention *i : it.value())
+            if (i->priorite == Priorite::Critique) ++crit;
+
+        html += QStringLiteral("<h2 style='color:#162B3E;%1'>%2 — %3 intervention(s)%4</h2>")
+                    .arg(premier ? QString() : QStringLiteral("page-break-before:always;"),
+                         titre.toHtmlEscaped())
+                    .arg(it.value().size())
+                    .arg(crit > 0 ? QStringLiteral(" dont %1 critique(s)").arg(crit) : QString());
+        premier = false;
+
+        html += QStringLiteral(
+            "<table border='1' cellspacing='0' cellpadding='4' width='100%'>"
+            "<tr style='background-color:#162B3E;color:white'>"
+            "<th>N°</th><th>Heure</th><th>Fin</th><th>Type</th><th>Zone</th><th>Priorité</th>"
+            "<th>Statut</th><th>Responsable</th><th>Agent</th><th>Équipement</th></tr>");
+        for (const Intervention *i : it.value()) {
+            const QString fin = !i->fin.isValid() ? QStringLiteral("—")
+                                : (i->fin.date() == i->debut.date() ? i->fin.toString(hFmt)
+                                                                    : i->fin.toString(kDateFmt));
+            html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td>"
+                                   "<td>%6</td><td>%7</td><td>%8</td><td>%9</td><td>%10</td></tr>")
+                        .arg(i->id)
+                        .arg(i->debut.toString(hFmt), fin, i->type.toHtmlEscaped(), i->zoneNom.toHtmlEscaped(),
+                             i->priorite.toHtmlEscaped(), i->statut.toHtmlEscaped(),
+                             i->responsable.toHtmlEscaped(), i->agentNom.toHtmlEscaped(),
+                             i->equipementNom.isEmpty() ? QStringLiteral("—") : i->equipementNom.toHtmlEscaped());
+        }
+        html += QStringLiteral("</table>");
     }
-    html += QStringLiteral("</table>");
+
+    QPdfWriter writer(path);
+    writer.setPageSize(QPageSize(QPageSize::A4));
+    writer.setPageOrientation(QPageLayout::Landscape);
+    writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout::Millimeter);
 
     QTextDocument doc;
     doc.setHtml(html);
-    QMessageBox::information(this, tr("Export PDF"), tr("L'export PDF est désactivé dans cette version de démonstration."));
-    notify(tr("L'export PDF a été simulé."));
+    doc.print(&writer);
+    notify(tr("%1 intervention(s) exportée(s) en PDF (%2 jour(s)).").arg(m_shown.size()).arg(parJour.size()));
+}
+
+void InterventionWidget::onArduino()
+{
+    if (!m_arduino) {
+        m_arduino = new ArduinoDialog(this);
+        connect(m_arduino, &ArduinoDialog::interventionCreee, this, [this](int id) {
+            refresh();
+            selectRow(id);
+            notify(tr("Intervention n° %1 créée automatiquement par le capteur Arduino.").arg(id));
+        });
+    }
+    m_arduino->show();
+    m_arduino->raise();
+    m_arduino->activateWindow();
 }
