@@ -1,32 +1,42 @@
-#include "mainwindow.h"
-#include "theme.h"
 #include "connection.h"
+#include "interventionwidget.h"
+#include "theme.h"
 
 #include <QApplication>
 #include <QDebug>
 #include <QFont>
+#include <QMainWindow>
 #include <QMessageBox>
+#include <QVBoxLayout>
 
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("SmartWeather"));
-    app.setOrganizationName(QStringLiteral("SmartWeather"));
-    app.setFont(QFont("Segoe UI", 10));
+    app.setApplicationName(QStringLiteral("SmartWeatherIntervention"));
+    app.setFont(QFont(QStringLiteral("Segoe UI"), 10));
     app.setStyleSheet(Theme::styleSheet());
 
-    // --- Connexion Oracle (Singleton) : AVANT de creer la fenetre principale,
-    //     car les modules lisent la base des leur construction.
+    // Connexion Oracle (Singleton) AVANT de créer la page : elle lit la base dès sa construction.
     Connection &c = Connection::createInstance();
     if (!c.createConnection()) {
         QMessageBox::critical(nullptr, QStringLiteral("Erreur de base de données"),
             QStringLiteral("Connexion à la base Oracle impossible.\n\n%1\n\n"
-                           "Vérifiez la source ODBC « smartweatherDSN », l'utilisateur et le mot de passe.")
+                           "Vérifiez la source ODBC « source2A » (64 bits), l'utilisateur « meteo5 » et le mot de passe « meteo5 ».")
                 .arg(c.lastError()));
+    } else {
+        qDebug() << ">>> DATABASE CONNECTION SUCCESSFUL <<<";
     }
 
-    MainWindow w;
-    w.show();
+    QMainWindow window;
+    window.setWindowTitle(QStringLiteral("Smart Weather — Gestion des interventions"));
+    auto *root = new QWidget;
+    root->setObjectName(QStringLiteral("root"));
+    auto *lay = new QVBoxLayout(root);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->addWidget(new InterventionWidget);
+    window.setCentralWidget(root);
+    window.resize(1320, 800);
+    window.show();
 
     return app.exec();
 }
