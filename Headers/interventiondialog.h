@@ -1,12 +1,15 @@
 #pragma once
-#include <QDialog>
 #include "intervention.h"
+
+#include <QDialog>
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class InterventionDialog; }
 QT_END_NAMESPACE
 
-// Formulaire d'ajout / modification d'une intervention (interventiondialog.ui).
+// Formulaire d'ajout / modification d'une intervention.
+// Le formulaire ENREGISTRE lui-même dans la base : en cas d'erreur il reste ouvert
+// et l'utilisateur ne perd pas sa saisie. L'appelant n'a donc plus qu'à rafraîchir.
 class InterventionDialog : public QDialog
 {
     Q_OBJECT
